@@ -173,15 +173,26 @@ jobs:
           chmod 600 "$BASH_ENV"
 
       # 4️⃣ install docker (if needed)
+      #    ★ 统一走 homelab 仓库的 scripts/install-docker.sh
+      #      原来这里内联的是 linuxmirrors.cn 的 docker.sh, 只覆盖国内源与部分发行版,
+      #      而 homelab 的脚本会自己识别发行版/架构/包管理器, 合并写 /etc/docker/daemon.json
+      #      (保留已有键, 只补齐镜像加速/日志/cgroup), 并等守护进程真正就绪。
       - name: Install Docker (if needed)
         if: ${{ github.event.inputs.docker_enable == 'true' || github.event.inputs.all_enable == 'true' }}
         run: |
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }} << 'EOF'
-          if ! command -v docker >/dev/null 2>&1; then
-            bash <(curl -f -s --connect-timeout 10 --retry 3 https://linuxmirrors.cn/docker.sh) --source mirrors.tencent.com/docker-ce --source-registry docker.1ms.run --protocol https --install-latested true --close-firewall false --ignore-backup-tips
-          else
-            echo "Docker is already installed."
+          set -e
+          source ~/.bashrc
+          REPO=/root/devops/cnb/homelab
+          if [ ! -d "$REPO/.git" ]; then
+            echo "homelab 仓库不存在, 克隆"
+            git clone https://cnb.cool/pipelines-template/homelab.git "$REPO"
           fi
+          cd "$REPO"
+          git pull --ff-only origin master || echo "[WARN] 拉取失败, 用现有副本继续"
+          # 幂等: 已装则只补配置, 并等守护进程就绪; 国内源自动探测
+          bash scripts/install-docker.sh
+          docker --version
           EOF
 
       # 5️⃣ install zot (if needed)

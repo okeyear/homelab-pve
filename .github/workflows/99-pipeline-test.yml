@@ -38,8 +38,10 @@ jobs:
     # runs-on: ubuntu-latest
     container:
       # 指定一个 Docker 镜像
-      # image: ubuntu:latest # 使用官方的 Node.js 镜像
-      image: registry.cn-beijing.aliyuncs.com/my-dockermirrors/centos:8-scf # 使用官方的 Node.js 镜像
+      # ★ 原来的 registry.cn-beijing.aliyuncs.com/my-dockermirrors/centos:8-scf **不存在**
+      #   (docker pull 报 not found), job 会在 "Initialize containers" 阶段就失败, 一个 step 都跑不到。
+      #   换成 docker.1ms.run (Docker Hub 国内镜像代理), 实测拉取 17 秒, 自带 bash/ip/redhat-release。
+      image: docker.1ms.run/library/centos:8
       # 可选：设置环境变量
       # env:
       #   NODE_ENV: test
@@ -47,7 +49,7 @@ jobs:
       # options: --workdir /github/workspace
       # 可选：映射卷（GitHub 会自动将工作目录映射到容器内）
       # volumes:
-      #   - /github/workspace    
+      #   - /github/workspace
     permissions:
       id-token: write   # 让 GitHub 颁发 OIDC
     # Steps represent a sequence of tasks that will be executed as part of the job
@@ -65,9 +67,14 @@ jobs:
           echo "############## hostname ##############" 
           hostname
           ip -o -4 a
-          echo "############## cat /etc/hosts ##############" 
+          echo "############## cat /etc/hosts ##############"
           cat /etc/hosts
-          echo "############## python pip ##############" 
-          pip3 -V
+          echo "############## python pip ##############"
+          # ★ 基础镜像不一定带 pip3 (centos:8 就没有), 这里只是体检输出, 不该让 job 挂掉
+          if command -v pip3 >/dev/null 2>&1; then
+            pip3 -V
+          else
+            echo "pip3 不在镜像里 (正常, 这里只是环境体检)"
+          fi
 
     
