@@ -185,103 +185,26 @@ jobs:
           EOF
 
       # 5️⃣ install zot (if needed)
+      #    ★ zot 的安装与 TLS 证书维护统一走 homelab 仓库的 scripts/install-zot-registry.sh
+      #      原来这里内联了一份, 两处逻辑各走各的, 而且内联版有三个毛病:
+      #        ① 用 mv 把 tailscale cert 生成的文件搬走, 打断了 tailscaled 的证书缓存
+      #        ② `command -v zot` 判断成"已装"就整个跳过 ⇒ 证书换发后没人同步, zot 一直用旧证书
+      #        ③ 没有任何证书续期机制 (脚本会装 zot-cert-renew.timer 每天检查)
       - name: Install Zot (if needed)
         if: ${{ github.event.inputs.zot_enable == 'true' || github.event.inputs.all_enable == 'true' }}
         run: |
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }} << 'EOF'
+          set -e
           source ~/.bashrc
-          cd /root
-          if ! command -v zot >/dev/null 2>&1; then
-            version=$(get_github_latest_release "project-zot/zot")
-            wget -c -O /usr/bin/zot ${GHPROXY}https://github.com/project-zot/zot/releases/download/${version}/zot-linux-amd64
-            [ -d /etc/zot ] || mkdir /etc/zot
-            # ssl
-            NAMES="$(tailscale status --json | jq '.Self.DNSName | .[:-1]' -r)"
-            sudo tailscale cert "${NAMES}"
-            sudo mv "${NAMES}.crt" /etc/zot/cert.crt
-            sudo mv "${NAMES}.key" /etc/zot/cert.key
-
-            # systemd service
-            tee /etc/systemd/system/zot.service <<EODF
-            [Unit]
-            Description=OCI Distribution Registry
-            Documentation=https://zotregistry.dev/
-            After=network.target auditd.service local-fs.target
-
-            [Service]
-            Type=simple
-            ExecStart=/usr/bin/zot serve /etc/zot/config.json
-            Restart=on-failure
-            User=zot
-            Group=zot
-            LimitNOFILE=500000
-            MemoryHigh=2G
-            MemoryMax=4G
-
-            [Install]
-            WantedBy=multi-user.target
-            EODF
-
-            # create zot user and group
-            if ! id -u zot >/dev/null 2>&1; then
-              adduser --no-create-home --disabled-password --gecos --disabled-login zot
-            fi
-
-            # config file
-            tee /etc/zot/config.json <<EOCF
-            {
-              "distSpecVersion": "",
-              "storage": {
-                "rootDirectory": "/data/zot",
-                "dedupe": true,
-                "gc": true
-              },
-              "http": {
-                "address": "0.0.0.0",
-                "port": "5000",
-                "tls": {
-                  "cert": "/etc/zot/cert.crt",
-                  "key": "/etc/zot/cert.key"
-                }
-              },
-              "log": {
-                "level": "info"
-              },
-              "extensions": {
-                "ui": {
-                  "enable": true
-                },
-                "search": {
-                  "enable": true,
-                  "cve": {
-                    "updateInterval": "24h"
-                  }
-                },
-                "sync": {
-                  "enable": true,
-                  "registries": [
-                    {
-                      "urls": [
-                        "https://docker.1panel.live"
-                      ],
-                      "onDemand": true
-                    }
-                  ]
-                }
-              }
-            }
-            EOCF
-
-            mkdir -p /data/zot /var/log/zot
-            chown -R zot:zot /data/zot /var/log/zot /etc/zot/
-            systemctl daemon-reload
-            sudo -u zot zot verify /etc/zot/config.json
-            systemctl enable zot --now
-            systemctl status zot --no-pager -n 5
-            # journalctl -xeu zot --no-pager
-          else
-            echo "Zot is already installed."
+          REPO=/root/devops/cnb/homelab
+          if [ ! -d "$REPO/.git" ]; then
+            echo "homelab 仓库不存在, 克隆"
+            git clone https://cnb.cool/pipelines-template/homelab.git "$REPO"
           fi
+          cd "$REPO"
+          git pull --ff-only origin master || echo "[WARN] 拉取失败, 用现有副本继续"
+          # 幂等: 已装则只更新证书/配置, 并装上证书自动续期 timer; 结束时会打印体检结果
+          bash scripts/install-zot-registry.sh
           EOF
       
       # 6️⃣ install rustfs (if needed)
