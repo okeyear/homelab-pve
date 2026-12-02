@@ -32,10 +32,12 @@
 - GitHub Actions workflows are the real orchestration layer; many are manual `workflow_dispatch` jobs and some generate `setup-k8s/config.sh` during the run.
 - PVE access in workflows is Tailscale-based.
 - `.vscode/mcp.json` points the `cnb` MCP server at `.env.mcp`; copy `.env.mcp.example` to `.env.mcp` before using it.
-- `.github/workflows/99-pipeline-test.yml` pins the job container to `registry.cn-beijing.aliyuncs.com/my-dockermirrors/centos:8-scf`, which **does not exist** (`not found`) — the job dies at "Initialize containers" before any step runs. Pick an image that really exists (e.g. `quay.io/centos/centos:stream8`); the workflow also runs `pip3 -V`, so the replacement image needs pip3.
+- `.github/workflows/99-pipeline-test.yml` pins the job container to `docker.1ms.run/library/centos:8`. The previous `registry.cn-beijing.aliyuncs.com/my-dockermirrors/centos:8-scf` **does not exist** (`not found`) and made the job die at "Initialize containers" before any step ran. The image needs no `pip3` — the debug step only prints pip's version if present.
 
-## PVE services (zot)
+## PVE services (zot, docker)
 - The zot (OCI registry) install in `.github/workflows/09-pve-setup-service.yml` **calls `scripts/install-zot-registry.sh` from the homelab repo (cnb.cool)** instead of inlining a copy: the workflow SSHes into PVE, pulls `/root/devops/cnb/homelab`, and runs that script. Keep the install logic in the homelab repo — the inlined copy it replaced had three defects (it `mv`-ed the `tailscale cert` output, it skipped everything once `zot` was on PATH so an expired certificate was never replaced, and it had no renewal mechanism).
+- The docker install in the same workflow calls `scripts/install-docker.sh` from the homelab repo for the same reason. That script detects distro/arch/package manager, **merges** `/etc/docker/daemon.json` (keeps existing keys, only fills in registry mirrors / logging / cgroup), and waits for the daemon to actually answer. The inline `linuxmirrors.cn/docker.sh` call it replaced only covered the CN mirror and a few distros.
+- **zot deliberately runs without authentication** (no htpasswd; the registry is reachable only inside the tailnet). `install-zot-registry.sh --check` reports this as a warning — that is expected, not a finding to fix.
 - zot's TLS certificate comes from `tailscale cert` (Let's Encrypt, 90 days, dns-01 challenge, so no inbound 443 needed). The renewal is **asynchronous**: `tailscale cert` returns the cached old certificate immediately while tailscaled signs a new one in the background (30–90 s), and tailscaled never copies it into `/etc/zot` nor restarts zot. `install-zot-registry.sh` polls the cache for a newer certificate and installs `zot-cert-renew.timer` (daily) to close that gap.
 - The certificate paths are `/etc/zot/zot-registry.{crt,key}`; the script copies from `/var/lib/tailscale/certs/` rather than moving files, so tailscaled keeps its cache intact.
 
