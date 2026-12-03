@@ -131,6 +131,12 @@ jobs:
           fi
 
       # 2️⃣ 检查 tailscale SSH 免密状态
+      #    ★ 设计意图 (用户 2026-12-03 说明): runner 通过 tailscale 连到 PVE。
+      #      - runner 是自建机 (tencentsg) 时, 它本身已经在 tailnet 里, 直接连即可,
+      #        前提是把 runner 的公钥放进 PVE 的 /root/.ssh/authorized_keys;
+      #      - runner 用 GitHub 托管的 ubuntu-latest 时, 由下面第 3 步的
+      #        tailscale/github-action 接入 tailnet (tag:ci) 之后再连。
+      #    免密不成立时第 3 步会自动执行, 所以这里失败也不该中断流程。
       - name: Check if already ssh key-based
         id: check-ssh
         run: |
@@ -249,34 +255,49 @@ jobs:
           EOF
       
       # 6️⃣ install rustfs (if needed)
+      #    ★ 镜像获取放在 PVE 本地做, 不在 runner 上 skopeo copy。
+      #      原来是在 runner (tencentsg, 新加坡) 上 skopeo copy 到 PVE 的 zot,
+      #      实测 tencentsg → PVE 的 tailscale 链路只有 9.5 KB/s
+      #      (100 MB 传 300 秒只到了 2.8 MB), rustfs 的层根本传不完:
+      #      skopeo 先报 "uploading layer chunked: HTTP 500", zot 日志里是
+      #      "read tcp ... i/o timeout" (PatchBlobUpload) —— 表现像 zot 坏了,
+      #      其实是链路带宽不够, 再大的超时也只是让它多挂几分钟。
+      #      同一个镜像在 PVE 本地 docker pull 只要 34 秒 (走 daemon.json 的
+      #      registry-mirrors), 所以改成在 PVE 上 pull → tag → push 到本地 zot。
       - name: Install RustFS (if needed)
         if: ${{ github.event.inputs.rustfs_enable == 'true' || github.event.inputs.all_enable == 'true' }}
         run: |
-          # on runner, skopeo sync image to pve's local registry
-          skopeo copy docker://docker.io/rustfs/rustfs:latest docker://${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }}:5000/docker.io/rustfs/rustfs:latest
-
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }} << 'EOF'
+          set -e
           source ~/.bashrc || true
+          REGISTRY="${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }}:5000"
+          IMAGE_REF="${REGISTRY}/docker.io/rustfs/rustfs:latest"
+
           if docker ps --filter "name=rustfs" --filter "status=running" --format "{{.Names}}" | grep -q rustfs; then
             echo "存在正在运行的 rustfs 容器"
-          else
-            echo "没有找到正在运行的 rustfs 容器"
-            tailscale set --accept-dns=true
-            # sudo mkdir -p /data/rustfs
-            # sudo chown -R 10001:10001 /data/rustfs  # 容器使用 UID 10001
-            # sudo chmod 755 /data/rustfs
-
-            docker run -d \
-              --restart=always \
-              --name rustfs \
-              -p 9000:9000 \
-              --security-opt seccomp=unconfined \
-              --security-opt apparmor=unconfined \
-              -v /data/rustfs:/data \
-              -e RUST_BACKTRACE=1 \
-              -v /data/rustfs:/data \
-              ${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }}:5000/docker.io/rustfs/rustfs:latest
-              tailscale set --accept-dns=false
+            exit 0
           fi
+          echo "没有找到正在运行的 rustfs 容器"
+
+          # 在 PVE 本地拉 (daemon.json 已配 registry-mirrors, 走国内加速地址)
+          docker pull rustfs/rustfs:latest
+          # 再 tag + push 进本地 zot, 让容器可以从 registry 拉
+          docker tag rustfs/rustfs:latest "${IMAGE_REF}"
+          docker push "${IMAGE_REF}"
+
+          # sudo mkdir -p /data/rustfs
+          # sudo chown -R 10001:10001 /data/rustfs  # 容器使用 UID 10001
+          # sudo chmod 755 /data/rustfs
+
+          docker run -d \
+            --restart=always \
+            --name rustfs \
+            -p 9000:9000 \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            -v /data/rustfs:/data \
+            -e RUST_BACKTRACE=1 \
+            -v /data/rustfs:/data \
+            "${IMAGE_REF}"
           EOF
       
