@@ -285,9 +285,14 @@ jobs:
           docker tag rustfs/rustfs:latest "${IMAGE_REF}"
           docker push "${IMAGE_REF}"
 
-          # sudo mkdir -p /data/rustfs
-          # sudo chown -R 10001:10001 /data/rustfs  # 容器使用 UID 10001
-          # sudo chmod 755 /data/rustfs
+          # ★ 数据目录必须属主对上: 镜像以 rustfs (uid/gid 10001) 运行,
+          #   镜像里的 /data 是 rustfs:rustfs 750。宿主机上如果新建的目录是
+          #   root:root, 容器就会 "File access denied" 然后进入重启循环
+          #   (ExitCode=1, RestartCount 一直涨)。
+          #   这三行之前是被注释掉的, 等于必踩这个坑。
+          sudo mkdir -p /data/rustfs
+          sudo chown -R 10001:10001 /data/rustfs
+          sudo chmod 750 /data/rustfs
 
           docker run -d \
             --restart=always \
@@ -297,7 +302,16 @@ jobs:
             --security-opt apparmor=unconfined \
             -v /data/rustfs:/data \
             -e RUST_BACKTRACE=1 \
-            -v /data/rustfs:/data \
             "${IMAGE_REF}"
+
+          # ★ 必须确认容器真的活着: rustfs 起来失败时是"起完就退出 → 重启循环",
+          #   docker run 本身仍然返回 0, 不检查就会把失败当成功。
+          sleep 8
+          if ! docker ps --filter "name=rustfs" --filter "status=running" --format "{{.Names}}" | grep -q rustfs; then
+            echo "Error: rustfs 容器没有正常运行, 日志如下:" >&2
+            docker logs --tail 30 rustfs >&2 || true
+            exit 1
+          fi
+          echo "rustfs 容器运行中: $(docker ps --filter name=rustfs --format '{{.Status}}')"
           EOF
       
