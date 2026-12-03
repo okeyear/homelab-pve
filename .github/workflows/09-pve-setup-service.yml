@@ -73,10 +73,14 @@ jobs:
       # - uses: actions/checkout@v5
 
       # 1️⃣ 安装基础依赖
+      #    ★ 这一步跑在 runner 机器上, 而 runner 不一定是 Debian 系。
+      #      原来写死 apt-get, 在 AlmaLinux (RHEL 系) 上直接报
+      #      "sudo: apt-get: command not found" —— 整个 job 在第 1 步就挂,
+      #      后面的 docker / zot / rustfs 一个都跑不到。
+      #      现在按实际可用的包管理器分支: apt-get (Debian/Ubuntu) / dnf (RHEL8+) / yum (RHEL7)。
       - name: Install OS base packages
         run: |
-          missing_pkgs=()
-          # package -> command mapping
+          # 包名 -> 用来判断"是否已装"的命令
           declare -A pkg_cmd=(
             [skopeo]=skopeo
             [python3]=python3
@@ -85,6 +89,7 @@ jobs:
             [jq]=jq
           )
 
+          missing_pkgs=()
           for pkg in skopeo python3 python3-pip python3-venv jq; do
             cmd="${pkg_cmd[$pkg]}"
             if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -94,23 +99,36 @@ jobs:
 
           if [ ${#missing_pkgs[@]} -gt 0 ]; then
             echo "Installing missing packages: ${missing_pkgs[*]}"
-            sudo apt-get update -yq >/dev/null
-            sudo apt-get install -yq "${missing_pkgs[@]}" >/dev/null
+            if command -v apt-get >/dev/null 2>&1; then
+              sudo apt-get update -yq >/dev/null
+              sudo apt-get install -yq "${missing_pkgs[@]}" >/dev/null
+            elif command -v dnf >/dev/null 2>&1; then
+              sudo dnf install -y -q "${missing_pkgs[@]}"
+            elif command -v yum >/dev/null 2>&1; then
+              sudo yum install -y -q "${missing_pkgs[@]}"
+            else
+              echo "Error: no supported package manager found (apt-get / dnf / yum)." >&2
+              exit 1
+            fi
           else
             echo "All required commands already exist."
           fi
 
-          # # externally-managed-environment 错误的临时解决方法，后续可以改为在 runner 上正确设置 Python 环境
-          sudo rm -rf /usr/lib/python3.*/EXTERNALLY-MANAGED
+          # externally-managed-environment 错误的临时解决方法, 后续可以改为在 runner 上正确设置 Python 环境
+          # ★ 只在 Debian 系上做: RHEL 系没有这个文件, 而且别对不存在的 glob 执行 rm。
+          if [ -d /usr/lib/python3 ]; then
+            sudo rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED 2>/dev/null || true
+          fi
 
           if ! command -v yq >/dev/null 2>&1; then
-            wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+            wget -q --timeout=30 --tries=3 https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
             sudo install -m 755 yq_linux_amd64 /usr/bin/yq
-          fi          
+            rm -f yq_linux_amd64
+          fi
 
           if ! command -v helm >/dev/null 2>&1; then
             curl -fsSL https://raw.githubusercontent.com/helm/helm/master/scripts/get-helm-3 | bash
-          fi    
+          fi
 
       # 2️⃣ 检查 tailscale SSH 免密状态
       - name: Check if already ssh key-based
