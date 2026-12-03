@@ -200,7 +200,13 @@ jobs:
         run: |
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }} << 'EOF'
           set -e
-          source ~/.bashrc
+          # ★ source ~/.bashrc 必须容错。
+          #   ~/.bashrc 会 source profile.d/*.sh, 那些脚本里只要有一处
+          #   引用了不存在的文件 (例如私密的 ~/mypasswd.sh), 整条 source 就返回非 0,
+          #   在 set -e 下直接把 shell 干掉 —— 表现为命令没有任何输出就 exit 1,
+          #   根本看不出是哪一步挂的。
+          #   这里只拿 PATH 增强, 失败也不该影响后面的正事。
+          source ~/.bashrc || true
           REPO=/root/devops/cnb/homelab
           if [ ! -d "$REPO/.git" ]; then
             echo "homelab 仓库不存在, 克隆"
@@ -224,7 +230,13 @@ jobs:
         run: |
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }} << 'EOF'
           set -e
-          source ~/.bashrc
+          # ★ source ~/.bashrc 必须容错。
+          #   ~/.bashrc 会 source profile.d/*.sh, 那些脚本里只要有一处
+          #   引用了不存在的文件 (例如私密的 ~/mypasswd.sh), 整条 source 就返回非 0,
+          #   在 set -e 下直接把 shell 干掉 —— 表现为命令没有任何输出就 exit 1,
+          #   根本看不出是哪一步挂的。
+          #   这里只拿 PATH 增强, 失败也不该影响后面的正事。
+          source ~/.bashrc || true
           REPO=/root/devops/cnb/homelab
           if [ ! -d "$REPO/.git" ]; then
             echo "homelab 仓库不存在, 克隆"
@@ -244,7 +256,7 @@ jobs:
           skopeo copy docker://docker.io/rustfs/rustfs:latest docker://${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }}:5000/docker.io/rustfs/rustfs:latest
 
           ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${{ env.TAILSCALE_HOST }}.${{ env.TAILSCALE_NET }} << 'EOF'
-          source ~/.bashrc
+          source ~/.bashrc || true
           if docker ps --filter "name=rustfs" --filter "status=running" --format "{{.Names}}" | grep -q rustfs; then
             echo "存在正在运行的 rustfs 容器"
           else
