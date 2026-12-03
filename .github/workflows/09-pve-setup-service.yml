@@ -285,6 +285,16 @@ jobs:
           docker tag rustfs/rustfs:latest "${IMAGE_REF}"
           docker push "${IMAGE_REF}"
 
+          # ★ 起之前先清掉同名容器。
+          #   上一轮失败留下的容器会一直在 (重启循环 / exited), 而
+          #   "docker run --name rustfs" 遇到同名容器直接报
+          #   "Conflict. The container name /rustfs is already in use" (exit 125),
+          #   于是这个步骤永远起不来 —— 必须先 docker rm -f。
+          if docker ps -a --filter "name=^/rustfs$" --format "{{.Names}}" | grep -q rustfs; then
+            echo "清理已有的 rustfs 容器 (上一轮可能失败残留)"
+            docker rm -f rustfs >/dev/null
+          fi
+
           # ★ 数据目录必须属主对上: 镜像以 rustfs (uid/gid 10001) 运行,
           #   镜像里的 /data 是 rustfs:rustfs 750。宿主机上如果新建的目录是
           #   root:root, 容器就会 "File access denied" 然后进入重启循环
